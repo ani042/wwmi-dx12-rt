@@ -88,16 +88,19 @@ index 60e3d00..aeaab33 100644
          });
 diff --git a/source/client/rover_face_b_map.hpp b/source/client/rover_face_b_map.hpp
 new file mode 100644
-index 0000000..7de99a4
+index 0000000..258395a
 --- /dev/null
 +++ b/source/client/rover_face_b_map.hpp
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,192 @@
 +// Generated from the user-provided Version B and native UV topology. Mapping only; no mesh data.
 +#pragma once
 +#include <array>
 +#include <cstdint>
 +namespace rover_face_b {
 +inline constexpr unsigned first=3431,count=3431,native_count=3420,vertices=137691,shape_entries=55002,shape_entries_full=107392,component=1,bone=23;
++// Rest-space heights (mesh units) of the native-motion fade: full below, none above.
++// Custom eyeballs span 142.6..144.5; the mouth sits near 138.
++inline constexpr float motion_full_z=140.8f,motion_zero_z=141.8f;
 +inline constexpr std::uint32_t position_crc=0xc0c68e0bu;
 +inline constexpr std::uint32_t vector_crc=0x0b38d58du;
 +inline constexpr std::uint32_t index_crc=0x00807b31u;
@@ -152,9 +155,9 @@ index 0000000..7de99a4
 +    951,952,953,954,955,956,957,958,959,960,961,962,963,964,965,966,967,968,969,970,
 +    971,972,973,974,975,976,977,978,979,980,981,982,983,984,985,986,987,988,989,990,
 +    991,992,993,994,995,996,997,998,999,1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,
-+    1011,1012,1013,766,765,1016,1017,1018,1019,770,1021,1022,1023,1024,1025,1026,1027,1028,779,1030,
++    1011,1012,1013,1014,1015,1016,1017,1018,1019,1020,1021,1022,1023,1024,1025,1026,1027,1028,1029,1030,
 +    1031,1032,1033,1034,1035,1036,1037,1038,1039,1040,1041,1042,1043,1044,1037,1042,1044,1045,1046,1047,
-+    1048,1049,1050,1051,1052,802,803,1055,805,1057,1058,809,810,1061,812,1063,1064,1065,1066,818,
++    1048,1049,1050,1051,1052,1053,1054,1055,1056,1057,1058,1059,1060,1061,1062,1063,1064,1065,1066,1067,
 +    1068,1069,1070,1071,1072,1073,1074,1075,1076,1077,1078,1079,1080,1081,1082,1083,1084,1085,1086,1087,
 +    1088,1089,1090,1091,1092,1093,1094,1095,1096,1097,1098,1099,1100,1101,1102,1103,1104,1105,1106,1107,
 +    1108,1109,1110,1111,1112,1113,1114,1115,1116,1117,1118,1119,1120,1121,1122,1123,1124,1125,1126,1127,
@@ -176,8 +179,8 @@ index 0000000..7de99a4
 +    1428,1429,1430,1431,1432,1433,1434,1435,1436,1437,1438,1439,1440,1441,1442,1443,1444,1445,1446,1447,
 +    1448,1449,1450,1451,1452,1453,1454,1455,1456,1457,1458,1459,1460,1461,1462,1463,1464,1465,1466,1467,
 +    1468,1469,1470,1471,1472,1473,1474,1475,1476,1477,1478,1479,1480,1481,1482,1483,1483,1484,1481,1485,
-+    1486,1487,1486,1488,1489,1484,1490,1485,1491,1492,1493,1494,1495,1496,1497,1498,1499,1500,1501,1459,
-+    1503,1451,1505,1506,1507,1447,1509,1510,1511,1446,1513,1514,1515,1516,1517,1518,1519,1520,1521,1522,
++    1486,1487,1486,1488,1489,1484,1490,1485,1491,1492,1493,1494,1495,1496,1497,1498,1499,1500,1501,1502,
++    1503,1504,1505,1506,1507,1508,1509,1510,1511,1512,1513,1514,1515,1516,1517,1518,1519,1520,1521,1522,
 +    1523,1524,1525,1526,1527,1528,1529,1530,1531,1532,1533,1534,1535,1536,1537,1538,1539,1540,1541,1542,
 +    1543,1544,1545,1546,1547,1548,1549,1550,1551,1552,1553,1554,1555,1556,1557,1558,1559,1560,1561,1562,
 +    1563,1564,1565,1566,1567,1568,1569,1570,1571,1572,1573,1574,1575,1576,1577,1578,1579,1580,1581,1582,
@@ -351,10 +354,10 @@ index 0000000..50440c3
 +}
 diff --git a/source/client/rover_face_native.hpp b/source/client/rover_face_native.hpp
 new file mode 100644
-index 0000000..1b1c69f
+index 0000000..92da70e
 --- /dev/null
 +++ b/source/client/rover_face_native.hpp
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,129 @@
 +#pragma once
 +#include "rover_face_contract.hpp"
 +#include "native_buffer_probe.hpp"
@@ -395,7 +398,7 @@ index 0000000..1b1c69f
 +        D3D12_ROOT_PARAMETER params[7]{};
 +        for(unsigned i=0;i<4;++i){params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[i].Descriptor.ShaderRegister=i;}
 +        for(unsigned i=0;i<2;++i){params[4+i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;params[4+i].Descriptor.ShaderRegister=i;}
-+        params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[6].Constants={0,0,16};
++        params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[6].Constants={0,0,20};
 +        gpu::pipeline(device,params,7,code,a->root,a->pipeline);a->geometry=std::move(g);return a;
 +    }
 +};
@@ -407,7 +410,7 @@ index 0000000..1b1c69f
 +    ComPtr<ID3D12GraphicsCommandList7> enhanced;
 +    WWMI_RtNativeBufferLease_v1 lease{sizeof(lease)};
 +    std::uint64_t address=0;
-+    std::array<std::uint32_t,16> constants{};
++    std::array<std::uint32_t,20> constants{};
 +    bool recording_finished=false;
 +    bool prepare(ID3D12Device5 *device,ID3D12GraphicsCommandList *list,NativeBufferLeaseFn read_lease) {
 +        const auto &s=sample;const auto &v=s.native_shape;
@@ -429,6 +432,9 @@ index 0000000..1b1c69f
 +        constants[0]=m::count;constants[1]=unsigned(base+v.offset-address);
 +        constants[2]=std::bit_cast<std::uint32_t>(s.scale);constants[3]=m::native_count;
 +        std::memcpy(constants.data()+4,s.palette[0].data(),sizeof(Matrix));
++        // Fade native deltas out above the nose: the custom eyeballs (component 4)
++        // stay at rest, so native blinks would slide the lids over them.
++        constants[16]=std::bit_cast<std::uint32_t>(m::motion_full_z);constants[17]=std::bit_cast<std::uint32_t>(m::motion_zero_z);
 +        batch=std::make_shared<GeometryBatch>();batch->assets=assets->geometry;
 +        batch->gpu_recording=s.recording;
 +        batch->positions=gpu::buffer(device,12ull*m::count,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -457,7 +463,7 @@ index 0000000..1b1c69f
 +        list->SetComputeRootShaderResourceView(3,p.address);
 +        list->SetComputeRootUnorderedAccessView(4,b.positions->GetGPUVirtualAddress());
 +        list->SetComputeRootUnorderedAccessView(5,b.tangents->GetGPUVirtualAddress());
-+        list->SetComputeRoot32BitConstants(6,16,p.constants.data(),0);
++        list->SetComputeRoot32BitConstants(6,20,p.constants.data(),0);
 +        list->Dispatch((m::count+63)/64,1,1);
 +        p.bridge(false);
 +        D3D12_RESOURCE_BARRIER barriers[2]{};
@@ -482,7 +488,7 @@ index 0000000..1b1c69f
 +}
 +}
 diff --git a/source/client/rt_hybrid_client.inc b/source/client/rt_hybrid_client.inc
-index 0c1029a..903ef04 100644
+index 0c1029a..053c3ca 100644
 --- a/source/client/rt_hybrid_client.inc
 +++ b/source/client/rt_hybrid_client.inc
 @@ -2,6 +2,70 @@
@@ -573,7 +579,7 @@ index 0c1029a..903ef04 100644
          // Build the pose-pruning snapshot and verify current position-output
          // liveness strictly AFTER hybrid_asset() (which may clear hybrid_poses
          // via advance_hybrid_load()) and asset->proof.prove(), using ONE
-@@ -339,32 +406,52 @@
+@@ -339,32 +406,63 @@
          if(q.need_material&&(!pack.surface_supported||(q.need_color&&pack.color.empty())))return h::unavailable;
          // Recovering the linked previous snapshot may grow hybrid_poses.
          const auto current_pose=current.pose;
@@ -584,6 +590,17 @@ index 0c1029a..903ef04 100644
 +            batch=rover_face_batch(*asset,*id,match.component);
 +        }
 +        const bool rover_dynamic=bool(batch);
++        if(rover_section){
++            // Moving vs frozen-fallback face draws; frequent fallback = flicker.
++            static std::uint64_t moving=0,frozen=0;
++            ++(rover_dynamic?moving:frozen);
++            if((moving+frozen)%600==0){
++                char line[160];
++                std::snprintf(line,sizeof(line),"RT-ROVER-FACE draws moving=%llu frozen=%llu",
++                    (unsigned long long)moving,(unsigned long long)frozen);
++                log_rt_diagnostic(reshade::log::level::info,line);
++            }
++        }
 +        if(rover_dynamic){
 +            // The exact matched native producer and the draw's own recording
 +            // each retain the private output; the native source is never
@@ -636,7 +653,7 @@ index 0c1029a..903ef04 100644
          }
          auto &holds=records[consumer.list];
          if(std::none_of(holds.begin(),holds.end(),[&](const auto &x){return x.get()==asset.get();}))holds.push_back(asset);
-@@ -372,6 +459,11 @@
+@@ -372,6 +470,11 @@
          auto &pending=binding->hybrid_pending;
          pending={++hybrid_serial,q.ticket,match.component,mode,current_pose,std::move(batch),std::move(previous)};
          out.transaction=pending.token;out.mode=mode;
@@ -650,10 +667,10 @@ index 0c1029a..903ef04 100644
      bool commit_hybrid(std::uint64_t list,std::uint64_t ticket,std::uint64_t token){
 diff --git a/source/shaders/rt_pack/RoverFaceNative.hlsl b/source/shaders/rt_pack/RoverFaceNative.hlsl
 new file mode 100644
-index 0000000..75a263a
+index 0000000..4af692e
 --- /dev/null
 +++ b/source/shaders/rt_pack/RoverFaceNative.hlsl
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,42 @@
 +// User-specific Version B. Transfer current native float6 deformation to the
 +// verified corresponding author vertices, then perform the single-bone skin.
 +// No native resource is written. The selected face draw owns this output.
@@ -666,6 +683,7 @@ index 0000000..75a263a
 +cbuffer FaceData : register(b0) {
 +    uint Count; uint ByteBias; float Scale; uint NativeCount;
 +    float4 Row0; float4 Row1; float4 Row2;
++    float MotionFullZ; float MotionZeroZ; uint2 Pad;
 +};
 +float S8(uint w,uint shift){int v=int(w<<(24-shift))>>24;return max(-1.0,float(v)/127.0);}
 +float4 Decode(uint w){return float4(S8(w,0),S8(w,8),S8(w,16),S8(w,24));}
@@ -679,9 +697,12 @@ index 0000000..75a263a
 +    // The checked immutable CPU mapping is bounded; keep an independent
 +    // shader-side guard so a malformed map cannot index beyond the view.
 +    if(mapped>=NativeCount)return;
-+    float3 delta=asfloat(NativeDelta.Load3(offset));
-+    float3 normalDelta=asfloat(NativeDelta.Load3(offset+12));
-+    float4 p=float4(RestPositions[v]+delta,1.0);
++    float3 rest=RestPositions[v];
++    // Fade native motion out above the nose; see motion_full_z in the map.
++    float motion=saturate((MotionZeroZ-rest.z)/max(MotionZeroZ-MotionFullZ,1e-4));
++    float3 delta=asfloat(NativeDelta.Load3(offset))*motion;
++    float3 normalDelta=asfloat(NativeDelta.Load3(offset+12))*motion;
++    float4 p=float4(rest+delta,1.0);
 +    Positions[v]=float3(dot(Row0,p),dot(Row1,p),dot(Row2,p))*Scale;
 +    float4 t=Decode(RestVectors.Load(v*8)),n=Decode(RestVectors.Load(v*8+4));
 +    float3 normal=Unit(n.xyz+normalDelta);
