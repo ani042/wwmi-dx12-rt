@@ -1,0 +1,47 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ninja
+        run: python -m pip install --upgrade pip ninja
+
+      - name: Initialize compiler
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Bootstrap dependencies
+        run: python scripts/bootstrap_deps.py
+
+      - name: Build
+        env:
+          CC: clang-cl
+          CXX: clang-cl
+        run: python scripts/build.py
+
+      - name: Package release
+        run: python scripts/package_release.py --target win64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WWMI-DX12-RT-win64
+          path: dist/release-*/WWMI-DX12-RT-win64.zip
+          if-no-files-found: error
