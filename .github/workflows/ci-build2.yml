@@ -27,6 +27,11 @@ jobs:
         with:
           arch: x64
 
+      - name: Apply facial animation patch
+        run: |
+          git apply --check hybrid-shape-diagnostics.patch
+          git apply hybrid-shape-diagnostics.patch
+      
       - name: Bootstrap dependencies
         run: python scripts/bootstrap_deps.py
 
