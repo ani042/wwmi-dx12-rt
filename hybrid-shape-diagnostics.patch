@@ -1,0 +1,39 @@
+--- a/source/client/rt_hybrid_client.inc
++++ b/source/client/rt_hybrid_client.inc
+@@ -2,6 +2,8 @@
+     std::map<std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>,std::shared_ptr<HybridAsset>> hybrid_assets;
+     std::vector<HybridPose> hybrid_poses;
+     std::uint64_t hybrid_serial=0,hybrid_load=0;
++    // Diagnostic only: bound to the active load generation.
++    std::set<std::tuple<std::uint64_t,unsigned,bool,bool,bool>> hybrid_shape_notes;
+     std::uint64_t hybrid_probe_load=0,hybrid_probe_native_rev=0;
+     std::map<std::uint64_t,std::uint64_t> hybrid_probe_checked;
+ 
+@@ -75,6 +77,7 @@
+         if(next_load<=hybrid_load)return;
+         for(const auto &[_,old]:hybrid_assets)author_static_assets.erase(old->pack.get());
+         hybrid_assets.clear();hybrid_poses.clear();
++        hybrid_shape_notes.clear();
+         hybrid_load=next_load;
+     }
+     std::shared_ptr<HybridAsset> hybrid_asset(const wwmi::hybrid::Asset &a,const std::shared_ptr<const NativeProfile> &profile){
+@@ -274,6 +277,19 @@
+         // valid-canonical cross-component subdraws prevents whole-component
+         // fallbacks (hollow meshes) when a mod moves a submesh across
+         // components to share another component's material/shader pass.
++        // Report the actual branch, without changing its acceptance criteria.
++        if ((shape || remap_mismatch) &&
++            hybrid_shape_notes.emplace(q.asset->mod, unsigned(match.component), shape,
++                                       remap_mismatch, q.allow_base).second) {
++            char line[256];
++            std::snprintf(line, sizeof(line),
++                "RT-HYBRID-SHAPE load=%llu mod=%llu component=%u shape=%d remap=%d allow_base=%d decision=%s",
++                static_cast<unsigned long long>(q.asset->load),
++                static_cast<unsigned long long>(q.asset->mod), unsigned(match.component),
++                int(shape), int(remap_mismatch), int(q.allow_base),
++                q.allow_base ? "base-skin-selected" : "unavailable");
++            log_rt_diagnostic(reshade::log::level::info, line);
++        }
+         if((shape||remap_mismatch)&&!q.allow_base)return h::unavailable;
+         const auto mode=(shape||remap_mismatch)?h::base_skin:h::exact;
+         // Build the pose-pruning snapshot and verify current position-output
