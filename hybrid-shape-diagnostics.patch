@@ -361,10 +361,10 @@ index 0000000..50440c3
 +}
 diff --git a/source/client/rover_face_native.hpp b/source/client/rover_face_native.hpp
 new file mode 100644
-index 0000000..92da70e
+index 0000000..fb26f4a
 --- /dev/null
 +++ b/source/client/rover_face_native.hpp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,132 @@
 +#pragma once
 +#include "rover_face_contract.hpp"
 +#include "native_buffer_probe.hpp"
@@ -419,22 +419,25 @@ index 0000000..92da70e
 +    std::uint64_t address=0;
 +    std::array<std::uint32_t,20> constants{};
 +    bool recording_finished=false;
++    // Why prepare refused: 1 inputs, 2 counts, 3 palette, 4 view, 5 lease, 6 lease mode, 7 enhanced list.
++    unsigned fail=0;
 +    bool prepare(ID3D12Device5 *device,ID3D12GraphicsCommandList *list,NativeBufferLeaseFn read_lease) {
 +        const auto &s=sample;const auto &v=s.native_shape;
 +        if(!source||!list||!read_lease||!s.profile||!profile(*s.profile)||s.component!=m::component||
 +           !s.extra_position_input||s.palette.empty()||!std::isfinite(s.scale)||!v.resource||
-+           v.vertex_count!=m::native_count||v.bytes!=24ull*m::native_count||v.offset%4)return false;
-+        for(float f:s.palette[0])if(!std::isfinite(f))return false;
++           v.vertex_count!=m::native_count||v.bytes!=24ull*m::native_count||v.offset%4){
++            fail=(v.resource&&(v.vertex_count!=m::native_count||v.bytes!=24ull*m::native_count))?2:1;return false;}
++        for(float f:s.palette[0])if(!std::isfinite(f)){fail=3;return false;}
 +        const auto d=source->GetDesc();const auto base=source->GetGPUVirtualAddress();
 +        if(d.Dimension!=D3D12_RESOURCE_DIMENSION_BUFFER||(d.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)||
 +           !base||base%16||v.offset>d.Width||v.bytes>d.Width-v.offset||
 +           base>UINT64_MAX-v.offset||v.offset<v.view_offset||v.view_bytes>d.Width-v.view_offset||
-+           v.offset-v.view_offset>v.view_bytes||v.bytes>v.view_bytes-(v.offset-v.view_offset))return false;
++           v.offset-v.view_offset>v.view_bytes||v.bytes>v.view_bytes-(v.offset-v.view_offset)){fail=4;return false;}
 +        // The same checked shader-resource read/restore contract as the native
 +        // discovery probe. In particular do not hypothesize the source state.
-+        if(read_lease(s.recording.list,std::uint64_t(source.Get()),0,d.Width,1,&lease)||
-+           lease.version!=1||(lease.mode!=1&&lease.mode!=2))return false;
-+        if(lease.mode==2&&FAILED(list->QueryInterface(IID_PPV_ARGS(&enhanced))))return false;
++        if(read_lease(s.recording.list,std::uint64_t(source.Get()),0,d.Width,1,&lease)){fail=5;return false;}
++        if(lease.version!=1||(lease.mode!=1&&lease.mode!=2)){fail=6;return false;}
++        if(lease.mode==2&&FAILED(list->QueryInterface(IID_PPV_ARGS(&enhanced)))){fail=7;return false;}
 +        address=(base+v.offset)&~15ull;
 +        constants[0]=m::count;constants[1]=unsigned(base+v.offset-address);
 +        constants[2]=std::bit_cast<std::uint32_t>(s.scale);constants[3]=m::native_count;
@@ -495,10 +498,10 @@ index 0000000..92da70e
 +}
 +}
 diff --git a/source/client/rt_hybrid_client.inc b/source/client/rt_hybrid_client.inc
-index 0c1029a..5be4035 100644
+index 0c1029a..249e359 100644
 --- a/source/client/rt_hybrid_client.inc
 +++ b/source/client/rt_hybrid_client.inc
-@@ -2,6 +2,85 @@
+@@ -2,6 +2,92 @@
      std::map<std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>,std::shared_ptr<HybridAsset>> hybrid_assets;
      std::vector<HybridPose> hybrid_poses;
      std::uint64_t hybrid_serial=0,hybrid_load=0;
@@ -507,6 +510,10 @@ index 0c1029a..5be4035 100644
 +    // 4 not armed, 5 ambiguous asset, 6 no compute/lease/shape, 7 bad list,
 +    // 8 prepare failed, 10 compute failed, 11 unauthorized dispatch, 12 made.
 +    std::array<std::uint64_t,13> rover_why{};
++    // prepare refusal reasons (index = Capture::fail) and lease refusal codes.
++    std::array<std::uint64_t,8> rover_prep{};
++    std::array<std::uint64_t,13> rover_lease{};
++    std::uint64_t rover_sameframe=0;
 +    static bool same_head(const Matrix &a,const Matrix &b) noexcept {
 +        for(std::size_t i=0;i<a.size();++i){
 +            const float m=(std::max)({1.0f,std::fabs(a[i]),std::fabs(b[i])});
@@ -541,7 +548,10 @@ index 0c1029a..5be4035 100644
 +            }
 +            auto capture=std::make_shared<rover_face::Capture>();capture->sample=sample;
 +            capture->assets=a.rover_assets;capture->source=buffer_events.acquire_current(sample.native_shape.resource);
-+            if(!capture->prepare(native.Get(),cl,native_buffer_lease)){++rover_why[8];return;}
++            if(!capture->prepare(native.Get(),cl,native_buffer_lease)){
++                ++rover_why[8];++rover_prep[(std::min)(capture->fail,7u)];
++                if(capture->fail==5)++rover_lease[(std::min)(capture->lease.reserved,12u)];
++                return;}
 +            // Recording and actual queue flight retain the source and private
 +            // output even if a partial compute scope reports failure.
 +            records[sample.recording.list].push_back(capture);
@@ -584,7 +594,7 @@ index 0c1029a..5be4035 100644
      std::uint64_t hybrid_probe_load=0,hybrid_probe_native_rev=0;
      std::map<std::uint64_t,std::uint64_t> hybrid_probe_checked;
  
-@@ -117,6 +196,7 @@
+@@ -117,6 +203,7 @@
          if(ib.size()>UINT32_MAX)return {};
          asset->index=gpu::buffer(native.Get(),ib.size(),D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
          gpu::upload(asset->index.Get(),ib.data(),ib.size());
@@ -592,7 +602,7 @@ index 0c1029a..5be4035 100644
          asset->pack=std::move(pack);
          hybrid_assets.emplace(key,asset);
          return asset;
-@@ -276,6 +356,8 @@
+@@ -276,6 +363,8 @@
          // components to share another component's material/shader pass.
          if((shape||remap_mismatch)&&!q.allow_base)return h::unavailable;
          const auto mode=(shape||remap_mismatch)?h::base_skin:h::exact;
@@ -601,7 +611,7 @@ index 0c1029a..5be4035 100644
          // Build the pose-pruning snapshot and verify current position-output
          // liveness strictly AFTER hybrid_asset() (which may clear hybrid_poses
          // via advance_hybrid_load()) and asset->proof.prove(), using ONE
-@@ -339,32 +421,92 @@
+@@ -339,32 +428,104 @@
          if(q.need_material&&(!pack.surface_supported||(q.need_color&&pack.color.empty())))return h::unavailable;
          // Recovering the linked previous snapshot may grow hybrid_poses.
          const auto current_pose=current.pose;
@@ -628,10 +638,15 @@ index 0c1029a..5be4035 100644
 +                // is never written again, so reading it here is safe. It was
 +                // skinned with its own head bone, so use it only while the
 +                // head is where it was; otherwise the face lags the head.
++                // A copy recorded earlier on this same command list is ordered
++                // before this draw (gpu_ready), so a same-frame copy with the same
++                // head is safe and current. Otherwise use the newest finished one.
 +                for(auto r=recent.rbegin();r!=recent.rend();++r)
-+                    if(completed(*r->batch)){
-+                        if(have_head&&same_head(r->head,draw_sample.palette[0])){batch=r->batch;rover_held=true;}
-+                        else ++rover_why[9];
++                    if(gpu_ready(*r->batch,consumer)){
++                        if(have_head&&same_head(r->head,draw_sample.palette[0])){
++                            batch=r->batch;rover_held=true;
++                            if(!r->batch->gpu_submissions)++rover_sameframe;
++                        }else ++rover_why[9];
 +                        break;
 +                    }
 +            }
@@ -642,13 +657,20 @@ index 0c1029a..5be4035 100644
 +            static std::uint64_t moving=0,held=0,frozen=0;
 +            ++(rover_held?held:rover_dynamic?moving:frozen);
 +            if((moving+held+frozen)%600==0){
-+                char line[512];
++                char line[1024];
 +                const auto w=[&](unsigned i){return (unsigned long long)rover_why[i];};
 +                std::snprintf(line,sizeof(line),
 +                    "RT-ROVER-FACE draws moving=%llu held=%llu frozen=%llu why[notlive=%llu nocap=%llu receipt=%llu headmoved=%llu]"
-+                    " capture[made=%llu capfull=%llu unarmed=%llu ambiguous=%llu noinput=%llu badlist=%llu prepare=%llu compute=%llu unauth=%llu]",
++                    " capture[made=%llu capfull=%llu unarmed=%llu ambiguous=%llu noinput=%llu badlist=%llu prepare=%llu compute=%llu unauth=%llu]"
++                    " prep[in=%llu count=%llu pal=%llu view=%llu lease=%llu mode=%llu list=%llu] lease[%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu] sameframe=%llu",
 +                    (unsigned long long)moving,(unsigned long long)held,(unsigned long long)frozen,
-+                    w(0),w(1),w(2),w(9),w(12),w(3),w(4),w(5),w(6),w(7),w(8),w(10),w(11));
++                    w(0),w(1),w(2),w(9),w(12),w(3),w(4),w(5),w(6),w(7),w(8),w(10),w(11),
++                    (unsigned long long)rover_prep[1],(unsigned long long)rover_prep[2],(unsigned long long)rover_prep[3],(unsigned long long)rover_prep[4],
++                    (unsigned long long)rover_prep[5],(unsigned long long)rover_prep[6],(unsigned long long)rover_prep[7],
++                    (unsigned long long)rover_lease[1],(unsigned long long)rover_lease[2],(unsigned long long)rover_lease[3],(unsigned long long)rover_lease[4],
++                    (unsigned long long)rover_lease[5],(unsigned long long)rover_lease[6],(unsigned long long)rover_lease[7],(unsigned long long)rover_lease[8],
++                    (unsigned long long)rover_lease[9],(unsigned long long)rover_lease[10],(unsigned long long)rover_lease[11],(unsigned long long)rover_lease[0],
++                    (unsigned long long)rover_sameframe);
 +                log_rt_diagnostic(reshade::log::level::info,line);
 +            }
 +        }
@@ -704,7 +726,7 @@ index 0c1029a..5be4035 100644
          }
          auto &holds=records[consumer.list];
          if(std::none_of(holds.begin(),holds.end(),[&](const auto &x){return x.get()==asset.get();}))holds.push_back(asset);
-@@ -372,6 +514,11 @@
+@@ -372,6 +533,11 @@
          auto &pending=binding->hybrid_pending;
          pending={++hybrid_serial,q.ticket,match.component,mode,current_pose,std::move(batch),std::move(previous)};
          out.transaction=pending.token;out.mode=mode;
