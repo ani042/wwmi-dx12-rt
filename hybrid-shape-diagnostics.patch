@@ -11,7 +11,7 @@ index 998a20d..c4bc070 100644
      "ShapeTangents.cso",
      "SkinPositions.cso",
 diff --git a/source/client/hsin_inputs.cpp b/source/client/hsin_inputs.cpp
-index 2db9155..4f0298d 100644
+index 2db9155..bd03376 100644
 --- a/source/client/hsin_inputs.cpp
 +++ b/source/client/hsin_inputs.cpp
 @@ -781,6 +781,10 @@ InputCollector::DispatchWrite InputCollector::dispatch(api::command_list *c,bool
@@ -20,7 +20,7 @@ index 2db9155..4f0298d 100644
          shape_evidence_.mark_target(sample.recording,sample.profile->object_guid,sample.profile->content_hash,sample.component,sample.native_shape);
 +    std::shared_ptr<const SkinSample> rover_face;
 +    if(sample.profile->object_guid==176850&&sample.profile->content_hash==0x3b64306au&&
-+       sample.component==1&&sample.native_shape.resource)
++       sample.component==1)
 +        rover_face=std::make_shared<const SkinSample>(sample);
      const PositionStamp stamp{sample.output,sample.output_offset,sample.output_bytes,sample.order,sample.recording};
      auto &owner=list->second;
@@ -53,7 +53,7 @@ index 43d0723..4db3202 100644
      ResourceKey resource_at(std::uint64_t address); // backing allocation only, not character identity
      struct RayInputRange {
 diff --git a/source/client/hsin_runtime.cpp b/source/client/hsin_runtime.cpp
-index 60e3d00..f91a740 100644
+index 60e3d00..0472ee1 100644
 --- a/source/client/hsin_runtime.cpp
 +++ b/source/client/hsin_runtime.cpp
 @@ -21,6 +21,7 @@
@@ -64,7 +64,7 @@ index 60e3d00..f91a740 100644
  #include "native_profile_archive.hpp"
  #include "rt_pack_identity.h"
  #include "runtime_boundaries.hpp"
-@@ -346,6 +347,14 @@ struct HybridAsset {
+@@ -346,6 +347,16 @@ struct HybridAsset {
      wwmi::hybrid::AssetProof proof;
      std::shared_ptr<const ModPack> pack;
      ComPtr<ID3D12Resource> index;
@@ -72,20 +72,23 @@ index 60e3d00..f91a740 100644
 +    std::uint64_t rover_last_selected=0;
 +    std::shared_ptr<rover_face::Assets> rover_assets;
 +    std::vector<std::shared_ptr<rover_face::Capture>> rover_captures;
-+    // Recent good face outputs, newest last. A draw with no exact match
-+    // reuses the newest one the GPU finished, so the mouth holds its shape
-+    // for a frame instead of snapping back to the closed rest pose.
-+    std::vector<std::pair<std::uint64_t,std::shared_ptr<GeometryBatch>>> rover_recent;
++    // Recent good face outputs, newest last, with the head bone they were
++    // skinned with. A draw with no exact match reuses the newest finished one
++    // only if the head has not moved, so the mouth holds its shape without
++    // the face lagging behind the head.
++    struct RoverRecent {std::uint64_t tick=0;std::shared_ptr<GeometryBatch> batch;Matrix head{};};
++    std::vector<RoverRecent> rover_recent;
  };
  struct HybridPose {
      std::shared_ptr<HybridAsset> asset;
-@@ -2958,6 +2967,10 @@ void native_dispatch_receipt(const WWMI_RtNativeDispatch_v2 *event,std::uint64_t
+@@ -2958,6 +2969,11 @@ void native_dispatch_receipt(const WWMI_RtNativeDispatch_v2 *event,std::uint64_t
                  const bool authorized=(event->flags&(WWMI_RT_DISPATCH_STATE_KNOWN|WWMI_RT_DISPATCH_UNPREDICATED))==(WWMI_RT_DISPATCH_STATE_KNOWN|WWMI_RT_DISPATCH_UNPREDICATED);
                  const auto write=r.inputs.dispatch(consumer,authorized);
                  if(authorized)r.issue_native_requests(consumer,NativeDiscovery::ReadPoint::rest_consumer);
 +                // The mapped private output is recorded before the actual
 +                // native skin Dispatch, on its own native command list. It
 +                // shares the game's original producer->draw dependency.
++                if(write.rover_face&&!authorized)++r.rover_why[11];
 +                if(authorized&&write.rover_face)r.capture_rover_face(consumer,*write.rover_face);
                  if(write.resource)r.prepare_previous(consumer,write);
              }else r.inputs.native_skin_forwarded(consumer,event->phase==WWMI_RT_DISPATCH_NATIVE_RECORDED);
@@ -492,28 +495,37 @@ index 0000000..92da70e
 +}
 +}
 diff --git a/source/client/rt_hybrid_client.inc b/source/client/rt_hybrid_client.inc
-index 0c1029a..b7dde82 100644
+index 0c1029a..5be4035 100644
 --- a/source/client/rt_hybrid_client.inc
 +++ b/source/client/rt_hybrid_client.inc
-@@ -2,6 +2,75 @@
+@@ -2,6 +2,85 @@
      std::map<std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>,std::shared_ptr<HybridAsset>> hybrid_assets;
      std::vector<HybridPose> hybrid_poses;
      std::uint64_t hybrid_serial=0,hybrid_load=0;
-+    // Rover face fallback reasons: 0 not live, 1 no capture, 2 receipt
-+    // mismatch, 3 capture cap full, 4 capture not armed.
-+    std::array<std::uint64_t,5> rover_why{};
++    // Rover face counters. Draw side: 0 not live, 1 no capture, 2 receipt
++    // mismatch, 9 hold refused (head moved). Capture side: 3 cap full,
++    // 4 not armed, 5 ambiguous asset, 6 no compute/lease/shape, 7 bad list,
++    // 8 prepare failed, 10 compute failed, 11 unauthorized dispatch, 12 made.
++    std::array<std::uint64_t,13> rover_why{};
++    static bool same_head(const Matrix &a,const Matrix &b) noexcept {
++        for(std::size_t i=0;i<a.size();++i){
++            const float m=(std::max)({1.0f,std::fabs(a[i]),std::fabs(b[i])});
++            if(!(std::fabs(a[i]-b[i])<=1e-4f*m))return false;
++        }
++        return true;
++    }
 +    // Direct native-delta transfer for this specific face, not an author
 +    // shapekey replay. One first real base-mode selection arms the capture.
 +    void capture_rover_face(api::command_list *list,const SkinSample &sample) noexcept {
 +        std::shared_ptr<HybridAsset> selected;
 +        try {
 +            if(!compute_run||!native_buffer_lease||!sample.native_shape.resource||!sample.profile||
-+               !rover_face::profile(*sample.profile))return;
++               !rover_face::profile(*sample.profile)){++rover_why[6];return;}
 +            const auto now=GetTickCount64();
 +            for(const auto &[key,a]:hybrid_assets){
 +                if(!a->rover_compatible||a->rover_failed||!a->rover_last_selected||
 +                   now-a->rover_last_selected>1000||a->pack->native!=sample.profile)continue;
-+                if(selected)return; // no ambiguous mod/asset selection
++                if(selected){++rover_why[5];return;} // no ambiguous mod/asset selection
 +                selected=a;
 +            }
 +            if(!selected){++rover_why[4];return;}
@@ -522,22 +534,23 @@ index 0c1029a..b7dde82 100644
 +            // Bound work; never displace an existing live native writer.
 +            if(a.rover_captures.size()>=32){++rover_why[3];return;}
 +            auto *cl=reinterpret_cast<ID3D12GraphicsCommandList *>(list->get_native());
-+            if(!cl||(cl->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT&&cl->GetType()!=D3D12_COMMAND_LIST_TYPE_COMPUTE))return;
++            if(!cl||(cl->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT&&cl->GetType()!=D3D12_COMMAND_LIST_TYPE_COMPUTE)){++rover_why[7];return;}
 +            if(!a.rover_assets){
 +                const auto code=read_asset(L"RoverFaceNative.cso");
 +                a.rover_assets=rover_face::Assets::create(native.Get(),a.pack,a.proof,code);
 +            }
 +            auto capture=std::make_shared<rover_face::Capture>();capture->sample=sample;
 +            capture->assets=a.rover_assets;capture->source=buffer_events.acquire_current(sample.native_shape.resource);
-+            if(!capture->prepare(native.Get(),cl,native_buffer_lease))return;
++            if(!capture->prepare(native.Get(),cl,native_buffer_lease)){++rover_why[8];return;}
 +            // Recording and actual queue flight retain the source and private
 +            // output even if a partial compute scope reports failure.
 +            records[sample.recording.list].push_back(capture);
 +            const auto status=compute_run(sample.recording.list,rover_face::Capture::work,capture.get());
 +            capture->enhanced.Reset();
-+            if(status||!capture->recording_finished)return;
++            if(status||!capture->recording_finished){++rover_why[10];return;}
 +            generated_records[sample.recording.list].push_back(capture->batch);
 +            a.rover_captures.push_back(std::move(capture));
++            ++rover_why[12];
 +        } catch(const std::exception &e) {
 +            // Device failure/asset mismatch is not permission to disturb the
 +            // original compute or to install another unverified path.
@@ -571,7 +584,7 @@ index 0c1029a..b7dde82 100644
      std::uint64_t hybrid_probe_load=0,hybrid_probe_native_rev=0;
      std::map<std::uint64_t,std::uint64_t> hybrid_probe_checked;
  
-@@ -117,6 +186,7 @@
+@@ -117,6 +196,7 @@
          if(ib.size()>UINT32_MAX)return {};
          asset->index=gpu::buffer(native.Get(),ib.size(),D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
          gpu::upload(asset->index.Get(),ib.data(),ib.size());
@@ -579,7 +592,7 @@ index 0c1029a..b7dde82 100644
          asset->pack=std::move(pack);
          hybrid_assets.emplace(key,asset);
          return asset;
-@@ -276,6 +346,8 @@
+@@ -276,6 +356,8 @@
          // components to share another component's material/shader pass.
          if((shape||remap_mismatch)&&!q.allow_base)return h::unavailable;
          const auto mode=(shape||remap_mismatch)?h::base_skin:h::exact;
@@ -588,7 +601,7 @@ index 0c1029a..b7dde82 100644
          // Build the pose-pruning snapshot and verify current position-output
          // liveness strictly AFTER hybrid_asset() (which may clear hybrid_poses
          // via advance_hybrid_load()) and asset->proof.prove(), using ONE
-@@ -339,32 +411,81 @@
+@@ -339,32 +421,92 @@
          if(q.need_material&&(!pack.surface_supported||(q.need_color&&pack.color.empty())))return h::unavailable;
          // Recovering the linked previous snapshot may grow hybrid_poses.
          const auto current_pose=current.pose;
@@ -601,16 +614,26 @@ index 0c1029a..b7dde82 100644
 +            unsigned why=1;
 +            batch=rover_face_batch(*asset,*id,match.component,&why);
 +            auto &recent=asset->rover_recent;
-+            std::erase_if(recent,[&](const auto &r){return now-r.first>250;});
++            std::erase_if(recent,[&](const auto &r){return now-r.tick>250;});
++            static const SkinSample no_sample{};
++            const auto &draw_sample=match.component<id->components.size()?id->components[match.component].sample:no_sample;
++            const bool have_head=!draw_sample.palette.empty();
 +            if(batch){
-+                if(recent.empty()||recent.back().second!=batch)recent.emplace_back(now,batch);
++                if(have_head&&(recent.empty()||recent.back().batch!=batch))
++                    recent.push_back({now,batch,draw_sample.palette[0]});
 +                if(recent.size()>8)recent.erase(recent.begin());
 +            }else{
 +                ++rover_why[why];
 +                // Newest finished output only: its writes are complete and it
-+                // is never written again, so reading it here is safe.
++                // is never written again, so reading it here is safe. It was
++                // skinned with its own head bone, so use it only while the
++                // head is where it was; otherwise the face lags the head.
 +                for(auto r=recent.rbegin();r!=recent.rend();++r)
-+                    if(completed(*r->second)){batch=r->second;rover_held=true;break;}
++                    if(completed(*r->batch)){
++                        if(have_head&&same_head(r->head,draw_sample.palette[0])){batch=r->batch;rover_held=true;}
++                        else ++rover_why[9];
++                        break;
++                    }
 +            }
 +        }
 +        const bool rover_dynamic=bool(batch);
@@ -619,12 +642,13 @@ index 0c1029a..b7dde82 100644
 +            static std::uint64_t moving=0,held=0,frozen=0;
 +            ++(rover_held?held:rover_dynamic?moving:frozen);
 +            if((moving+held+frozen)%600==0){
-+                char line[256];
++                char line[512];
++                const auto w=[&](unsigned i){return (unsigned long long)rover_why[i];};
 +                std::snprintf(line,sizeof(line),
-+                    "RT-ROVER-FACE draws moving=%llu held=%llu frozen=%llu why[notlive=%llu nocap=%llu receipt=%llu capfull=%llu unarmed=%llu]",
++                    "RT-ROVER-FACE draws moving=%llu held=%llu frozen=%llu why[notlive=%llu nocap=%llu receipt=%llu headmoved=%llu]"
++                    " capture[made=%llu capfull=%llu unarmed=%llu ambiguous=%llu noinput=%llu badlist=%llu prepare=%llu compute=%llu unauth=%llu]",
 +                    (unsigned long long)moving,(unsigned long long)held,(unsigned long long)frozen,
-+                    (unsigned long long)rover_why[0],(unsigned long long)rover_why[1],(unsigned long long)rover_why[2],
-+                    (unsigned long long)rover_why[3],(unsigned long long)rover_why[4]);
++                    w(0),w(1),w(2),w(9),w(12),w(3),w(4),w(5),w(6),w(7),w(8),w(10),w(11));
 +                log_rt_diagnostic(reshade::log::level::info,line);
 +            }
 +        }
@@ -680,7 +704,7 @@ index 0c1029a..b7dde82 100644
          }
          auto &holds=records[consumer.list];
          if(std::none_of(holds.begin(),holds.end(),[&](const auto &x){return x.get()==asset.get();}))holds.push_back(asset);
-@@ -372,6 +493,11 @@
+@@ -372,6 +514,11 @@
          auto &pending=binding->hybrid_pending;
          pending={++hybrid_serial,q.ticket,match.component,mode,current_pose,std::move(batch),std::move(previous)};
          out.transaction=pending.token;out.mode=mode;
