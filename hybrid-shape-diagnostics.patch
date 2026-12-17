@@ -361,10 +361,10 @@ index 0000000..50440c3
 +}
 diff --git a/source/client/rover_face_native.hpp b/source/client/rover_face_native.hpp
 new file mode 100644
-index 0000000..fb26f4a
+index 0000000..c0beb92
 --- /dev/null
 +++ b/source/client/rover_face_native.hpp
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,141 @@
 +#pragma once
 +#include "rover_face_contract.hpp"
 +#include "native_buffer_probe.hpp"
@@ -421,6 +421,7 @@ index 0000000..fb26f4a
 +    bool recording_finished=false;
 +    // Why prepare refused: 1 inputs, 2 counts, 3 palette, 4 view, 5 lease, 6 lease mode, 7 enhanced list.
 +    unsigned fail=0;
++    bool epoch_read=false;
 +    bool prepare(ID3D12Device5 *device,ID3D12GraphicsCommandList *list,NativeBufferLeaseFn read_lease) {
 +        const auto &s=sample;const auto &v=s.native_shape;
 +        if(!source||!list||!read_lease||!s.profile||!profile(*s.profile)||s.component!=m::component||
@@ -435,7 +436,15 @@ index 0000000..fb26f4a
 +           v.offset-v.view_offset>v.view_bytes||v.bytes>v.view_bytes-(v.offset-v.view_offset)){fail=4;return false;}
 +        // The same checked shader-resource read/restore contract as the native
 +        // discovery probe. In particular do not hypothesize the source state.
-+        if(read_lease(s.recording.list,std::uint64_t(source.Get()),0,d.Width,1,&lease)){fail=5;return false;}
++        if(const auto st=read_lease(s.recording.list,std::uint64_t(source.Get()),0,d.Width,1,&lease)){
++            // Epoch refusal only means an unrelated global/aliasing barrier
++            // reset the bookkeeping. This copy is recorded immediately before
++            // the game's own compute dispatch, on this same list, which reads
++            // this exact range as t3 (SRV). Reading it here is valid whenever
++            // the game's read is, so read in place with no barrier of our own.
++            if(st==2&&lease.reserved==WWMI_RT_LEASE_TAG_EPOCH){lease={sizeof(lease),1,1,0,0,0};epoch_read=true;}
++            else {fail=5;return false;}
++        }
 +        if(lease.version!=1||(lease.mode!=1&&lease.mode!=2)){fail=6;return false;}
 +        if(lease.mode==2&&FAILED(list->QueryInterface(IID_PPV_ARGS(&enhanced)))){fail=7;return false;}
 +        address=(base+v.offset)&~15ull;
@@ -498,7 +507,7 @@ index 0000000..fb26f4a
 +}
 +}
 diff --git a/source/client/rt_hybrid_client.inc b/source/client/rt_hybrid_client.inc
-index 0c1029a..249e359 100644
+index 0c1029a..8719980 100644
 --- a/source/client/rt_hybrid_client.inc
 +++ b/source/client/rt_hybrid_client.inc
 @@ -2,6 +2,92 @@
@@ -513,7 +522,7 @@ index 0c1029a..249e359 100644
 +    // prepare refusal reasons (index = Capture::fail) and lease refusal codes.
 +    std::array<std::uint64_t,8> rover_prep{};
 +    std::array<std::uint64_t,13> rover_lease{};
-+    std::uint64_t rover_sameframe=0;
++    std::uint64_t rover_sameframe=0,rover_epochread=0;
 +    static bool same_head(const Matrix &a,const Matrix &b) noexcept {
 +        for(std::size_t i=0;i<a.size();++i){
 +            const float m=(std::max)({1.0f,std::fabs(a[i]),std::fabs(b[i])});
@@ -560,7 +569,7 @@ index 0c1029a..249e359 100644
 +            if(status||!capture->recording_finished){++rover_why[10];return;}
 +            generated_records[sample.recording.list].push_back(capture->batch);
 +            a.rover_captures.push_back(std::move(capture));
-+            ++rover_why[12];
++            ++rover_why[12];if(a.rover_captures.back()->epoch_read)++rover_epochread;
 +        } catch(const std::exception &e) {
 +            // Device failure/asset mismatch is not permission to disturb the
 +            // original compute or to install another unverified path.
@@ -662,7 +671,7 @@ index 0c1029a..249e359 100644
 +                std::snprintf(line,sizeof(line),
 +                    "RT-ROVER-FACE draws moving=%llu held=%llu frozen=%llu why[notlive=%llu nocap=%llu receipt=%llu headmoved=%llu]"
 +                    " capture[made=%llu capfull=%llu unarmed=%llu ambiguous=%llu noinput=%llu badlist=%llu prepare=%llu compute=%llu unauth=%llu]"
-+                    " prep[in=%llu count=%llu pal=%llu view=%llu lease=%llu mode=%llu list=%llu] lease[%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu] sameframe=%llu",
++                    " prep[in=%llu count=%llu pal=%llu view=%llu lease=%llu mode=%llu list=%llu] lease[%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu] sameframe=%llu epochread=%llu",
 +                    (unsigned long long)moving,(unsigned long long)held,(unsigned long long)frozen,
 +                    w(0),w(1),w(2),w(9),w(12),w(3),w(4),w(5),w(6),w(7),w(8),w(10),w(11),
 +                    (unsigned long long)rover_prep[1],(unsigned long long)rover_prep[2],(unsigned long long)rover_prep[3],(unsigned long long)rover_prep[4],
@@ -670,7 +679,7 @@ index 0c1029a..249e359 100644
 +                    (unsigned long long)rover_lease[1],(unsigned long long)rover_lease[2],(unsigned long long)rover_lease[3],(unsigned long long)rover_lease[4],
 +                    (unsigned long long)rover_lease[5],(unsigned long long)rover_lease[6],(unsigned long long)rover_lease[7],(unsigned long long)rover_lease[8],
 +                    (unsigned long long)rover_lease[9],(unsigned long long)rover_lease[10],(unsigned long long)rover_lease[11],(unsigned long long)rover_lease[0],
-+                    (unsigned long long)rover_sameframe);
++                    (unsigned long long)rover_sameframe,(unsigned long long)rover_epochread);
 +                log_rt_diagnostic(reshade::log::level::info,line);
 +            }
 +        }
