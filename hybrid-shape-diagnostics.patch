@@ -53,7 +53,7 @@ index 43d0723..4db3202 100644
      ResourceKey resource_at(std::uint64_t address); // backing allocation only, not character identity
      struct RayInputRange {
 diff --git a/source/client/hsin_runtime.cpp b/source/client/hsin_runtime.cpp
-index 60e3d00..0472ee1 100644
+index 60e3d00..a2fc335 100644
 --- a/source/client/hsin_runtime.cpp
 +++ b/source/client/hsin_runtime.cpp
 @@ -21,6 +21,7 @@
@@ -93,6 +93,18 @@ index 60e3d00..0472ee1 100644
                  if(write.resource)r.prepare_previous(consumer,write);
              }else r.inputs.native_skin_forwarded(consumer,event->phase==WWMI_RT_DISPATCH_NATIVE_RECORDED);
          });
+@@ -3025,8 +3041,10 @@ std::uint64_t observe_native_raygen(std::uint64_t list,std::uint64_t native_list
+ }
+ std::uint64_t forward_hit(std::uint64_t list,std::uint64_t,std::uint64_t desc,std::uint64_t){std::uint64_t value=0;auto *c=reinterpret_cast<api::command_list *>(list);with(c->get_device(),__func__,[&](Runtime &r){value=r.hit_table(c,*reinterpret_cast<const D3D12_DISPATCH_RAYS_DESC *>(desc));});return value;}
+ void forward_queue(std::uint64_t queue,std::uint64_t native,std::uint64_t list,std::uint64_t){auto *c=reinterpret_cast<api::command_list *>(list);with(c->get_device(),__func__,[&](Runtime &r){r.submit_after(queue,reinterpret_cast<ID3D12CommandQueue *>(native),c);},true);}
++#include "wound_probe.inc"
+ #define EVENTS(X) \
+- X(present,present) X(init_device,init_device) X(destroy_device,destroy_device) X(init_resource,init_resource) X(destroy_resource,destroy_resource) \
++ X(draw_indexed,wp_draw_indexed) X(bind_pipeline,wp_bind_pipeline) X(init_pipeline,wp_init_pipeline) X(destroy_pipeline,wp_destroy_pipeline) \
++ X(present,present)X(init_device,init_device) X(destroy_device,destroy_device) X(init_resource,init_resource) X(destroy_resource,destroy_resource) \
+  X(init_command_list,init_list) X(close_command_list,close_list) X(reset_command_list,reset_list) X(destroy_command_list,destroy_list) \
+  X(init_pipeline_layout,init_layout) X(destroy_pipeline_layout,destroy_layout) X(init_pipeline,init_pipeline) X(destroy_pipeline,destroy_pipeline) \
+  X(bind_pipeline,bind_pipeline) X(bind_descriptor_tables,bind_tables) X(push_descriptors,push_descriptors) \
 diff --git a/source/client/rover_face_b_map.hpp b/source/client/rover_face_b_map.hpp
 new file mode 100644
 index 0000000..258395a
@@ -747,6 +759,93 @@ index 0c1029a..8719980 100644
          return q.need_previous&&!pending.previous?h::previous_missing:mode;
      }
      bool commit_hybrid(std::uint64_t list,std::uint64_t ticket,std::uint64_t token){
+diff --git a/source/client/wound_probe.inc b/source/client/wound_probe.inc
+new file mode 100644
+index 0000000..7591e69
+--- /dev/null
++++ b/source/client/wound_probe.inc
+@@ -0,0 +1,81 @@
++// Wound probe: diagnostic only. Included inside hsin_runtime.cpp's namespace, before EVENTS.
++// It finds which pixel shader the game uses for Rover's native body draws (hash 3b64306a),
++// logs one RT-WOUND-PROBE line per new (component, shader) pair, and saves that shader's
++// bytecode once to rt-pack-data\wound-probe\ps-<hash>.dxil. Normal and wounded scenes use
++// different shaders, so comparing the two files shows which extra textures the wounded look reads.
++// It reads only what ReShade passes to the callbacks. It changes no draw, binding or resource.
++struct WoundProbe {
++    std::mutex mutex;
++    std::unordered_map<std::uint64_t,std::uint64_t> pipeline_ps;            // pipeline -> PS hash
++    std::unordered_map<std::uint64_t,std::vector<std::uint8_t>> ps_bytes;   // PS hash -> bytecode
++    std::size_t stored=0;
++    std::set<std::pair<unsigned,std::uint64_t>> seen;                       // (component, PS hash)
++    std::set<std::uint64_t> saved;
++    unsigned lines=0;
++};
++WoundProbe wound_probe;
++constexpr std::uint8_t wound_probe_guid[16]={0x57,0x4f,0x55,0x4e,0x44,0x50,0x52,0x42,0x2a,0x9c,0x41,0x7e,0xb3,0x10,0x6d,0x58};
++constexpr std::size_t wound_probe_budget=std::size_t(256)<<20;
++
++// Rover component ranges, from GhostSpectre mod.ini [TextureOverrideComponent0..6]: first index, index count.
++int wound_probe_component(std::uint32_t first,std::uint32_t count){
++    static constexpr std::uint32_t ranges[7][2]={{0,20601},{20601,14754},{35355,55329},{90684,52452},{143136,1536},{144672,66},{144738,32112}};
++    for(int i=0;i<7;++i)if(ranges[i][0]==first&&ranges[i][1]==count)return i;
++    return -1;
++}
++std::uint64_t wound_probe_hash(const void *data,std::size_t size){
++    std::uint64_t h=1469598103934665603ull;auto *p=static_cast<const std::uint8_t *>(data);
++    for(std::size_t i=0;i<size;++i){h^=p[i];h*=1099511628211ull;}
++    return h;
++}
++void wp_init_pipeline(api::device *,api::pipeline_layout,std::uint32_t n,const api::pipeline_subobject *s,api::pipeline p){
++    if(!p.handle||!s)return;
++    for(std::uint32_t i=0;i<n;++i){
++        if(s[i].type!=api::pipeline_subobject_type::pixel_shader||!s[i].count||!s[i].data)continue;
++        const auto *desc=static_cast<const api::shader_desc *>(s[i].data);
++        if(!desc->code||!desc->code_size)return;
++        const auto hash=wound_probe_hash(desc->code,desc->code_size);
++        std::lock_guard lock(wound_probe.mutex);
++        wound_probe.pipeline_ps[p.handle]=hash;
++        if(!wound_probe.ps_bytes.contains(hash)&&wound_probe.stored+desc->code_size<=wound_probe_budget){
++            auto *b=static_cast<const std::uint8_t *>(desc->code);
++            wound_probe.ps_bytes.emplace(hash,std::vector<std::uint8_t>(b,b+desc->code_size));
++            wound_probe.stored+=desc->code_size;
++        }
++        return;
++    }
++}
++void wp_destroy_pipeline(api::device *,api::pipeline p){
++    std::lock_guard lock(wound_probe.mutex);wound_probe.pipeline_ps.erase(p.handle);
++}
++void wp_bind_pipeline(api::command_list *c,api::pipeline_stage s,api::pipeline p){
++    if(!(static_cast<unsigned>(s)&static_cast<unsigned>(api::pipeline_stage::pixel_shader)))return;
++    c->set_private_data(wound_probe_guid,p.handle);
++}
++bool wp_draw_indexed(api::command_list *c,std::uint32_t count,std::uint32_t instances,std::uint32_t first,std::int32_t,std::uint32_t){
++    const int component=wound_probe_component(first,count);
++    if(component<0)return false;
++    std::uint64_t pipeline=0;c->get_private_data(wound_probe_guid,&pipeline);
++    std::vector<std::uint8_t> bytes;std::uint64_t hash=0;bool save=false;
++    {
++        std::lock_guard lock(wound_probe.mutex);
++        const auto found=wound_probe.pipeline_ps.find(pipeline);
++        hash=found==wound_probe.pipeline_ps.end()?0:found->second;
++        if(!wound_probe.seen.emplace(unsigned(component),hash).second||wound_probe.lines>=400)return false;
++        ++wound_probe.lines;
++        const auto b=wound_probe.ps_bytes.find(hash);
++        if(hash&&b!=wound_probe.ps_bytes.end()&&wound_probe.saved.insert(hash).second){bytes=b->second;save=true;}
++    }
++    char line[256];
++    std::snprintf(line,sizeof(line),"RT-WOUND-PROBE comp=%d first=%u count=%u instances=%u pipeline=%016llx ps=%016llx%s",
++        component,first,count,instances,(unsigned long long)pipeline,(unsigned long long)hash,
++        hash?(save?" saved":""):" ps=unknown");
++    reshade::log::message(reshade::log::level::info,line);
++    if(save)try{
++        const auto dir=data_directory()/L"wound-probe";
++        std::filesystem::create_directories(dir);
++        wchar_t name[64];std::swprintf(name,64,L"ps-%016llx.dxil",(unsigned long long)hash);
++        std::ofstream(dir/name,std::ios::binary).write(reinterpret_cast<const char *>(bytes.data()),std::streamsize(bytes.size()));
++    }catch(...){}
++    return false;
++}
 diff --git a/source/shaders/rt_pack/RoverFaceNative.hlsl b/source/shaders/rt_pack/RoverFaceNative.hlsl
 new file mode 100644
 index 0000000..4af692e
