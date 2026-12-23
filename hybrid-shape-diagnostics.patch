@@ -11,21 +11,30 @@ index 998a20d..c4bc070 100644
      "ShapeTangents.cso",
      "SkinPositions.cso",
 diff --git a/source/client/hsin_inputs.cpp b/source/client/hsin_inputs.cpp
-index 2db9155..bd03376 100644
+index 2db9155..2d3b2f4 100644
 --- a/source/client/hsin_inputs.cpp
 +++ b/source/client/hsin_inputs.cpp
-@@ -781,6 +781,10 @@ InputCollector::DispatchWrite InputCollector::dispatch(api::command_list *c,bool
+@@ -7,6 +7,7 @@
+ #include <iterator>
+ #include "rt_cpu_profile.hpp"
+ #include "rt_descriptor_content.h"
++#include "rover_face_natives.hpp"
+ extern "C" std::uint32_t crc32c_append(std::uint32_t,const unsigned char *,std::size_t);
+ namespace hsin_rt {
+ namespace identity=wwmi::observe::upload_identity;
+@@ -781,6 +782,11 @@ InputCollector::DispatchWrite InputCollector::dispatch(api::command_list *c,bool
      if(!read(bones.resource,palette.offset,palette.bytes,sample.palette.data()))return {};
      if(shape_evidence_enabled_&&std::any_of(packs_.begin(),packs_.end(),[&](const auto &p){return p->native==sample.profile&&p->shapekey_vertices;}))
          shape_evidence_.mark_target(sample.recording,sample.profile->object_guid,sample.profile->content_hash,sample.component,sample.native_shape);
 +    std::shared_ptr<const SkinSample> rover_face;
-+    if(sample.profile->object_guid==176850&&sample.profile->content_hash==0x3b64306au&&
++    if(sample.profile->object_guid==hsin_rt::rover_face::object_guid&&
++       hsin_rt::rover_face::known_native(sample.profile->content_hash,sample.profile->vertices)&&
 +       sample.component==1)
 +        rover_face=std::make_shared<const SkinSample>(sample);
      const PositionStamp stamp{sample.output,sample.output_offset,sample.output_bytes,sample.order,sample.recording};
      auto &owner=list->second;
      if(owner.pose_owner==no_pose_owner&&pose_owners_.size()==pose_owners_.capacity())
-@@ -789,7 +793,7 @@ InputCollector::DispatchWrite InputCollector::dispatch(api::command_list *c,bool
+@@ -789,7 +795,7 @@ InputCollector::DispatchWrite InputCollector::dispatch(api::command_list *c,bool
      if(owner.pose_owner==no_pose_owner){owner.pose_owner=pose_owners_.size();pose_owners_.push_back(&owner);}
      owner.has_skin_sample=true;
      add_position_stamp_locked(stamp);
@@ -394,12 +403,13 @@ index 0000000..258395a
 +}
 diff --git a/source/client/rover_face_contract.hpp b/source/client/rover_face_contract.hpp
 new file mode 100644
-index 0000000..50440c3
+index 0000000..3a15064
 --- /dev/null
 +++ b/source/client/rover_face_contract.hpp
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +#pragma once
 +#include "rover_face_b_map.hpp"
++#include "rover_face_natives.hpp"
 +#include "hsin_asset_layout.hpp"
 +#include "rt_hybrid_assets.hpp"
 +#include <cstddef>
@@ -414,8 +424,8 @@ index 0000000..50440c3
 +inline constexpr unsigned index_first=14754,index_count=14754;
 +inline constexpr std::uint64_t index_bytes=4ull*(index_first+index_count);
 +inline bool profile(const NativeProfile &p) {
-+    if(p.partial||p.object_guid!=176850||p.content_hash!=0x3b64306au||
-+       p.vertices!=66580||p.components.size()!=7)return false;
++    if(p.partial||p.object_guid!=object_guid||!known_native(p.content_hash,p.vertices)||
++       p.components.size()!=7)return false;
 +    const auto &c=p.components[m::component];
 +    return c.component==1&&c.first==14289&&c.count==m::native_count&&
 +        c.index_first==20601&&c.index_count==index_count;
@@ -605,6 +615,32 @@ index 0000000..c0beb92
 +            a.native_shape.bytes==s.native_shape.bytes;
 +    }
 +};
++}
++}
+diff --git a/source/client/rover_face_natives.hpp b/source/client/rover_face_natives.hpp
+new file mode 100644
+index 0000000..b0d4fec
+--- /dev/null
++++ b/source/client/rover_face_natives.hpp
+@@ -0,0 +1,20 @@
++#pragma once
++
++namespace hsin_rt {
++namespace rover_face {
++// Rover's native mesh per game version: rest-pose content hash and total vertices.
++// The face component (1: vertices 14289+3420, indices 20601+14754) is the same in all of them.
++// 3.8: from the Dec 15 profile. 4.0: 2 vertices added at the end of component 6.
++struct KnownNative {unsigned content_hash,vertices;};
++inline constexpr KnownNative known_natives[]{{0x3b64306au,66580},{0x15397a17u,66582}};
++inline constexpr unsigned object_guid=176850;
++inline constexpr bool known_hash(unsigned hash){
++    for(const auto &k:known_natives)if(k.content_hash==hash)return true;
++    return false;
++}
++inline constexpr bool known_native(unsigned hash,unsigned vertices){
++    for(const auto &k:known_natives)if(k.content_hash==hash&&k.vertices==vertices)return true;
++    return false;
++}
 +}
 +}
 diff --git a/source/client/rt_hybrid_client.inc b/source/client/rt_hybrid_client.inc
@@ -985,10 +1021,10 @@ index 0000000..4af692e
 +}
 diff --git a/tests/test_rover_face_contract.cpp b/tests/test_rover_face_contract.cpp
 new file mode 100644
-index 0000000..083ea10
+index 0000000..6eccc0b
 --- /dev/null
 +++ b/tests/test_rover_face_contract.cpp
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,44 @@
 +#include "rover_face_contract.hpp"
 +#include <cassert>
 +#include <fstream>
@@ -1025,6 +1061,10 @@ index 0000000..083ea10
 +    auto c=b;c.first=0;assert(!rover_face::selected({&c,1}));c=b;c.base=1;assert(!rover_face::selected({&c,1}));
 +    h::Part two[]{b,b};assert(!rover_face::selected(two));
 +    native->content_hash++;assert(!rover_face::compatible(a,pack,proof));native->content_hash--;
++    // Game 4.0 Rover: new rest-pose hash and 2 more vertices; the face component is unchanged.
++    native->content_hash=0x15397a17;native->vertices=66582;assert(rover_face::compatible(a,pack,proof));
++    native->vertices=66580;assert(!rover_face::compatible(a,pack,proof));
++    native->content_hash=0x3b64306a;assert(rover_face::compatible(a,pack,proof));
 +    pack.positions[0]^=1;assert(!rover_face::compatible(a,pack,proof));pack.positions[0]^=1;
 +    pack.blends[32*rover_face_b::first+16]=0;assert(!rover_face::compatible(a,pack,proof));
 +    std::cout<<"Actual supplied mod streams, shape entries "<<a.shapes<<": passed; wrong selection, hash, asset, and blend rejected\n";
